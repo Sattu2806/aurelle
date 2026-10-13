@@ -1,0 +1,143 @@
+// Aurelle: catalogue, carts, orders, and a log of what the concierge did.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Category {
+  necklaces
+  rings
+  earrings
+  bracelets
+  watches
+}
+
+enum Metal {
+  yellow
+  rose
+  white
+  platinum
+}
+
+enum OrderStatus {
+  pending
+  paid
+  cancelled
+  fulfilled
+}
+
+model Product {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String
+  category    Category
+  tagline     String
+  highlight   String    @default("")
+  description String
+  story       String
+  gemstone    String?
+  caratTotal  Float?
+  specs       Json
+  focus       Json
+  tags        String[]
+  pairsWith   String[]
+  featured    Boolean   @default(false)
+  sortOrder   Int       @default(0)
+  variants    Variant[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model Variant {
+  id           String      @id @default(cuid())
+  product      Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId    String
+  metal        Metal
+  sku          String      @unique
+  price        Int // whole rupees
+  stock        Int
+  leadTimeDays Int         @default(21)
+  cartItems    CartItem[]
+  orderItems   OrderItem[]
+
+  @@unique([productId, metal])
+}
+
+// One cart per visitor, keyed by the httpOnly session cookie.
+model Cart {
+  id        String     @id @default(cuid())
+  sid       String     @unique
+  items     CartItem[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  cartId    String
+  variant   Variant  @relation(fields: [variantId], references: [id])
+  variantId String
+  quantity  Int
+  createdAt DateTime @default(now())
+
+  @@unique([cartId, variantId])
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  number          String      @unique
+  sid             String
+  email           String
+  name            String
+  phone           String?
+  address         Json
+  status          OrderStatus @default(pending)
+  subtotal        Int
+  shipping        Int
+  total           Int
+  currency        String      @default("INR")
+  paymentMode     String // "stripe" | "demo"
+  stripeSessionId String?     @unique
+  items           OrderItem[]
+  createdAt       DateTime    @default(now())
+  paidAt          DateTime?
+
+  @@index([sid])
+}
+
+model OrderItem {
+  id          String  @id @default(cuid())
+  order       Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId     String
+  variant     Variant @relation(fields: [variantId], references: [id])
+  variantId   String
+  productSlug String
+  name        String
+  metal       Metal
+  sku         String
+  unitPrice   Int
+  quantity    Int
+}
+
+// Every concierge turn: what was asked, what it said, which actions it took, how long it took.
+model ConciergeTurn {
+  id           String   @id @default(cuid())
+  sid          String
+  message      String
+  reply        String
+  actions      Json
+  provider     String
+  model        String?
+  latencyMs    Int
+  inputTokens  Int?
+  outputTokens Int?
+  createdAt    DateTime @default(now())
+
+  @@index([sid])
+}

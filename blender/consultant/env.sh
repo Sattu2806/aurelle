@@ -1,0 +1,10 @@
+# An isolated Blender profile for MPFB: never touches the user's own Blender config.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MPFB="$HERE/../.mpfb"
+export BLENDER_USER_CONFIG="$MPFB/profile/config"
+export BLENDER_USER_SCRIPTS="$MPFB/profile/scripts"
+export BLENDER_USER_EXTENSIONS="$MPFB/profile/extensions"
+export BLENDER_USER_DATAFILES="$MPFB/profile/datafiles"
+export AURELLE_MPFB_SRC="$MPFB/mpfb2/src/mpfb"
+export AURELLE_MPFB_DATA="$MPFB/userdata"
+BLENDER="${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender}"

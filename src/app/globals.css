@@ -1,0 +1,238 @@
+@import "tailwindcss";
+
+/* Aurelle: porcelain, ink and antique gold. Cormorant for the voice, Jost for the hand. */
+@theme {
+  --color-porcelain: #f4efe8;
+  --color-ivory: #fbf8f4;
+  --color-sand: #e7dfd3;
+  --color-line: #ddd3c5;
+  --color-stone: #8a8077;
+  --color-taupe: #5f5650;
+  --color-ink: #1b1714;
+  --color-velvet: #1f1a17;
+  --color-gold: #9c7a3c;
+  --color-gold-soft: #c6a56b;
+  --color-gold-pale: #efe3cb;
+  --color-ok: #5d7a5a;
+  --color-warn: #a2683b;
+
+  --font-display: var(--font-cormorant), "Cormorant Garamond", Georgia, serif;
+  --font-sans: var(--font-jost), "Jost", system-ui, sans-serif;
+
+  --ease-silk: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-curtain: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+:root {
+  --header-h: 72px;
+  color-scheme: light;
+}
+
+html {
+  background: var(--color-porcelain);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: radial-gradient(120% 90% at 70% 0%, #f8f4ee 0%, var(--color-porcelain) 55%, #efe8df 100%) fixed;
+  min-height: 100dvh;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: var(--color-gold-pale);
+  color: var(--color-ink);
+}
+
+/* the small spaced capitals used for labels throughout */
+.eyebrow {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--color-stone);
+}
+
+.display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.02;
+}
+
+.hairline {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--color-line) 12%, var(--color-line) 88%, transparent);
+}
+
+/* buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  height: 3rem;
+  padding: 0 1.6rem;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  border-radius: 999px;
+  transition:
+    background 0.5s var(--ease-silk),
+    color 0.5s var(--ease-silk),
+    border-color 0.5s var(--ease-silk),
+    transform 0.5s var(--ease-silk);
+  white-space: nowrap;
+}
+.btn:active {
+  transform: scale(0.985);
+}
+.btn-ink {
+  background: var(--color-ink);
+  color: var(--color-ivory);
+}
+.btn-ink:hover {
+  background: #3a312a;
+}
+.btn-line {
+  border: 1px solid var(--color-ink);
+  color: var(--color-ink);
+}
+.btn-line:hover {
+  background: var(--color-ink);
+  color: var(--color-ivory);
+}
+.btn-gold {
+  background: linear-gradient(135deg, #b8955a, #8f6e34);
+  color: #fffaf1;
+}
+.btn-gold:hover {
+  background: linear-gradient(135deg, #c6a56b, #9c7a3c);
+}
+.btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.link-underline {
+  background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat;
+  transition: background-size 0.6s var(--ease-silk);
+}
+.link-underline:hover {
+  background-size: 100% 1px;
+}
+
+/* the stage sits behind everything; page panels opt back in to pointer events */
+.stage-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+}
+.pe-none {
+  pointer-events: none;
+}
+.pe-auto {
+  pointer-events: auto;
+}
+
+/* the concierge's orb */
+.orb {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  flex: none;
+  background:
+    radial-gradient(circle at 35% 30%, #fffaf0 0%, rgba(255, 250, 240, 0) 38%),
+    conic-gradient(from 0deg, #e9d3a6, #c9a36a, #f3e6cc, #b98f58, #ead9b8, #e9d3a6);
+  box-shadow:
+    inset 0 -6px 12px rgba(120, 84, 34, 0.35),
+    0 6px 24px rgba(156, 122, 60, 0.35);
+  animation: orb-turn 9s linear infinite;
+}
+.orb::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
+  border: 1px solid rgba(198, 165, 107, 0.45);
+  animation: orb-breathe 4.5s var(--ease-curtain) infinite;
+}
+.orb[data-state="thinking"] {
+  animation-duration: 1.6s;
+}
+.orb[data-state="thinking"]::after {
+  animation-duration: 1.1s;
+}
+.orb[data-state="speaking"]::after {
+  animation-duration: 1.8s;
+}
+@keyframes orb-turn {
+  to {
+    rotate: 360deg;
+  }
+}
+@keyframes orb-breathe {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.2;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.9;
+  }
+}
+
+/* streaming words fade in */
+.word-in {
+  animation: word-in 0.7s var(--ease-silk) both;
+}
+@keyframes word-in {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translateY(4px);
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* in the salon the header sits over the room: ivory type */
+.salon-header,
+.salon-header .eyebrow,
+.salon-header a,
+.salon-header button {
+  color: #f6efe4 !important;
+}
+.salon-header .bg-sand {
+  background: rgba(255, 255, 255, 0.18);
+  color: #f6efe4;
+}
+.salon-header .bg-ink {
+  background: #c6a56b;
+  color: #1b1714;
+}
+.salon-header span.h-px {
+  background: #f6efe4;
+}
