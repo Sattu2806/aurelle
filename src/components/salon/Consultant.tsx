@@ -98,6 +98,12 @@ function useConsultant(url: string) {
         mat.depthWrite = false;
         mat.side = THREE.DoubleSide;
         mat.roughness = 0.8;
+        // the cards lie half a millimetre above the skin (blender/consultant): a small depth
+        // bias keeps the skin from flickering through them at a distance
+        mat.polygonOffset = true;
+        mat.polygonOffsetFactor = -1;
+        mat.polygonOffsetUnits = -2;
+        m.renderOrder = 2;
         mat.color = new THREE.Color(name.includes("eyelash") ? "#2a1d18" : "#2e211c");
         // the stock textures are faint wisps: strengthen their coverage before dithering
         mat.onBeforeCompile = (sh) => {
@@ -114,59 +120,8 @@ function useConsultant(url: string) {
       }
       mat.needsUpdate = true;
     });
-    // Brows and lashes: drawn GPU-skinned they land inside the head (the CPU-skinned
-    // positions are right), so they are replaced by plain meshes refreshed from CPU skinning.
-    const overlays: { src: THREE.SkinnedMesh; dst: THREE.Mesh }[] = [];
-    root.traverse((o) => {
-      const sm = o as THREE.SkinnedMesh;
-      if (!sm.isSkinnedMesh || !/eyebrow|eyelash/i.test(sm.name)) return;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", sm.geometry.attributes.position.clone());
-      if (sm.geometry.attributes.normal) g.setAttribute("normal", sm.geometry.attributes.normal.clone());
-      if (sm.geometry.attributes.uv) g.setAttribute("uv", sm.geometry.attributes.uv);
-      if (sm.geometry.index) g.setIndex(sm.geometry.index);
-      const dst = new THREE.Mesh(g, sm.material);
-      dst.frustumCulled = false;
-      dst.renderOrder = 2;
-      overlays.push({ src: sm, dst });
-    });
-    for (const { src, dst } of overlays) {
-      src.parent?.add(dst);
-      dst.position.copy(src.position);
-      dst.quaternion.copy(src.quaternion);
-      dst.scale.copy(src.scale);
-      src.visible = false;
-    }
-    return { root, bones, rest, morphs, overlays };
+    return { root, bones, rest, morphs };
   }, [gltf]);
-}
-
-const _sv = new THREE.Vector3();
-const _inv = new THREE.Matrix4();
-
-/** Copy CPU-skinned positions into the stand-ins, lifted a millimetre towards the viewer. */
-function refreshOverlays(overlays: { src: THREE.SkinnedMesh; dst: THREE.Mesh }[], cam: THREE.Vector3) {
-  for (const { src, dst } of overlays) {
-    src.skeleton.update();
-    dst.updateMatrixWorld();
-    const mw = dst.matrixWorld;
-    _inv.copy(mw).invert();
-    const pos = dst.geometry.attributes.position as THREE.BufferAttribute;
-    const brow = !/eyelash/i.test(src.name);
-    const lift = brow ? 0.0012 : 0.0006;
-    const raise = brow ? 0.004 : 0; // MPFB seats them low on this face: up to the brow ridge
-    for (let i = 0; i < pos.count; i++) {
-      src.getVertexPosition(i, _sv);
-      _sv.applyMatrix4(mw);
-      const dx = cam.x - _sv.x;
-      const dy = cam.y - _sv.y;
-      const dz = cam.z - _sv.z;
-      const len = Math.hypot(dx, dy, dz) || 1;
-      _sv.set(_sv.x + (dx / len) * lift, _sv.y + (dy / len) * lift + raise, _sv.z + (dz / len) * lift).applyMatrix4(_inv);
-      pos.setXYZ(i, _sv.x, _sv.y, _sv.z);
-    }
-    pos.needsUpdate = true;
-  }
 }
 
 /** Rotate `bone` (in place, about its head) so its +Y axis points along `dir` in the character's space. */
@@ -228,7 +183,7 @@ export function Consultant({
   /** where she looks (world space); the camera when omitted */
   lookAt?: THREE.Vector3;
 }) {
-  const { root, bones, rest, morphs, overlays } = useConsultant("/models/consultant.glb");
+  const { root, bones, rest, morphs } = useConsultant("/models/consultant.glb");
   const group = useRef<THREE.Group>(null);
   const state = useRef({ blinkAt: 2, blink: 0, gaze: new THREE.Vector3(), head: new THREE.Quaternion(), mouth: new Map<string, number>(), smile: 0.35, t0: 0 });
   const charQ = useMemo(() => new THREE.Quaternion(), []);
@@ -356,7 +311,9 @@ export function Consultant({
     for (const v of VISEMES) mouth.set(v, (mouth.get(v) ?? 0) * Math.exp(-dt * 16));
     const sp = salon.speech;
     if (sp) {
-      const at = (performance.now() - sp.startedAt) / 1000 - sp.shift;
+      // with real audio: the timeline stretched over the clip, and its loudness closing the lips in pauses
+      const at = sp.progress ? sp.progress() : (performance.now() - sp.startedAt) / 1000 - sp.shift;
+      const gate = sp.level ? Math.min(1, sp.level() * 1.15) : 1;
       const cues = sp.timeline.cues;
       let i = cues.findIndex((c) => c.at > at) - 1;
       if (i < 0) i = at < 0 ? -1 : cues.length - 1;
@@ -365,10 +322,11 @@ export function Consultant({
         const next = cues[i + 1];
         const span = next ? next.at - c.at : 0.1;
         const local = THREE.MathUtils.clamp((at - c.at) / Math.max(span, 0.02), 0, 1);
-        const amp = c.viseme === "sil_00" ? 0 : c.weight * (0.55 + 0.45 * Math.sin(local * Math.PI));
+        const amp = c.viseme === "sil_00" ? 0 : c.weight * (0.55 + 0.45 * Math.sin(local * Math.PI)) * gate;
         mouth.set(c.viseme, Math.max(mouth.get(c.viseme) ?? 0, amp * 0.85));
       }
-      turn(bones.jaw, _q.setFromAxisAngle(new THREE.Vector3(1, 0, 0).applyQuaternion(charQ), -0.05 * ((mouth.get("aa_ah_ax_01") ?? 0) + (mouth.get("aa_02") ?? 0) + (mouth.get("ao_03") ?? 0))));
+      const open = (mouth.get("aa_ah_ax_01") ?? 0) + (mouth.get("aa_02") ?? 0) + (mouth.get("ao_03") ?? 0);
+      turn(bones.jaw, _q.setFromAxisAngle(new THREE.Vector3(1, 0, 0).applyQuaternion(charQ), -0.05 * open - (sp.level ? 0.035 * gate : 0)));
     }
     for (const m of morphs) {
       const dict = m.morphTargetDictionary!;
@@ -379,7 +337,6 @@ export function Consultant({
       }
     }
     root.updateMatrixWorld(true);
-    refreshOverlays(overlays, camera.position);
     void UP;
   });
 

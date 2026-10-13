@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 
 import type { CartView, ProductDTO } from "@/lib/types";
+import { useSalon } from "@/store/salon";
 import { useShowroom } from "@/store/showroom";
 
 import { BagDrawer } from "./bag/BagDrawer";
@@ -22,7 +23,8 @@ export function Shell({ catalogue, bag, children }: { catalogue: ProductDTO[]; b
   useEffect(() => {
     useShowroom.setState({ catalogue });
     // for the e2e and recording scripts
-    (window as unknown as { __showroom?: unknown }).__showroom = useShowroom;
+    (window as unknown as { __showroom?: unknown; __salon?: unknown }).__showroom = useShowroom;
+    (window as unknown as { __salon?: unknown }).__salon = useSalon;
   }, [catalogue]);
   // the salon at "/" is its own world; every other page shares the stage
   const salon = usePathname() === "/";

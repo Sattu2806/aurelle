@@ -4,6 +4,7 @@ import { CATEGORIES, METALS } from "@/data/catalogue";
 import type { ConciergeEvent } from "@/lib/concierge-protocol";
 import { concierge } from "@/server/concierge/agent";
 import { getSid } from "@/server/session";
+import { voiceConfigured, voicePipeline, VOICE_RATE } from "@/server/voice";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -24,6 +25,8 @@ const Body = z.object({
     }),
     shown: z.array(z.string().max(80)).max(20),
   }),
+  /** in the salon with sound on: speak the reply as it is written */
+  voice: z.boolean().optional(),
 });
 
 // a light per-visitor limit: a showroom conversation, not a scraping endpoint
@@ -48,12 +51,19 @@ export async function POST(req: Request) {
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (ev: ConciergeEvent) => controller.enqueue(encoder.encode(`${JSON.stringify(ev)}\n`));
+      const voice = parsed.data.voice && voiceConfigured() ? voicePipeline(send, req.signal) : null;
+      if (voice) send({ type: "voice", rate: VOICE_RATE });
       try {
-        for await (const ev of concierge(parsed.data, sid)) send(ev);
+        for await (const ev of concierge(parsed.data, sid)) {
+          send(ev);
+          if (ev.type === "text") voice?.push(ev.delta);
+          else if (ev.type === "replace") voice?.replace(ev.text);
+        }
       } catch (e) {
         console.error("[concierge]", e);
         send({ type: "error", message: "I'm sorry, something went wrong on my side. Please ask me again." });
       } finally {
+        await voice?.end().catch((e) => console.warn("[voice]", e));
         controller.close();
       }
     },

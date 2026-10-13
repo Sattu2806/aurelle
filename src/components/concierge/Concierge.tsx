@@ -7,7 +7,7 @@ import { cn } from "@/lib/format";
 import { useSalon } from "@/store/salon";
 import { useShowroom, type ChatEntry } from "@/store/showroom";
 
-import { say } from "../salon/voice";
+import { say, serverVoice, wantsServerVoice } from "../salon/voice";
 
 import { actionLabel } from "./labels";
 import { useActionRunner } from "./useActionRunner";
@@ -90,14 +90,17 @@ export function Concierge() {
           },
           shown: st.shown,
         },
+        // in the salon with sound on, the server speaks her reply as it writes it
+        voice: st.world === "salon" && wantsServerVoice(),
       };
       const patch = (fn: (e: ChatEntry) => ChatEntry) => setChat((c) => c.map((e) => (e.id === reply.id ? fn(e) : e)));
       // in the salon she says it aloud, a sentence at a time as the words arrive
       const inSalon = useShowroom.getState().world === "salon";
       let heard = "";
       let spoken = 0;
+      let voiced: ReturnType<typeof serverVoice> | null = null;
       const speak = (final: boolean) => {
-        if (!inSalon) return;
+        if (!inSalon || voiced) return;
         const rest = heard.slice(spoken);
         const m = final ? rest.length : (() => {
           const re = /[.!?](\s|$)/g;
@@ -147,6 +150,11 @@ export function Concierge() {
               run(ev.action);
             } else if (ev.type === "error") patch((e) => ({ ...e, text: e.text || ev.message }));
             else if (ev.type === "done") patch((e) => ({ ...e, provider: ev.provider }));
+            else if (ev.type === "voice") voiced = serverVoice(ev.rate);
+            else if (ev.type === "audio-start") voiced?.start(ev.seg, ev.text);
+            else if (ev.type === "audio") voiced?.chunk(ev.seg, ev.data);
+            else if (ev.type === "audio-end") voiced?.end(ev.seg, ev.ok, ev.fallback);
+            else if (ev.type === "voice-fallback") voiced?.fallback(ev.text);
           }
         }
       } catch {

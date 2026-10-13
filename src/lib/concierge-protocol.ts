@@ -25,6 +25,7 @@ export type ChatMessage = { role: "user" | "assistant"; content: string };
 export type ConciergeRequest = {
   messages: ChatMessage[];
   context: { stage: StageContext; shown: string[] };
+  voice?: boolean;
 };
 
 export type CollectionFilter = {
@@ -59,7 +60,13 @@ export type ConciergeEvent =
   | { type: "action"; action: UIAction }
   | { type: "replace"; text: string }
   | { type: "done"; provider: string; model?: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  // her voice, when the server speaks the reply: 16-bit mono PCM, base64, in segments
+  | { type: "voice"; rate: number }
+  | { type: "audio-start"; seg: number; text: string }
+  | { type: "audio"; seg: number; data: string }
+  | { type: "audio-end"; seg: number; ok: boolean; fallback?: string }
+  | { type: "voice-fallback"; text: string };
 
 export const GREETING =
   "Welcome to Aurelle. I'm your personal jewellery consultant. Are you looking for something special today?";

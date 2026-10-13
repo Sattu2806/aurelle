@@ -1,10 +1,10 @@
 "use client";
 
 import { useProgress } from "@react-three/drei";
-import { Canvas } from "@react-three/fiber";
+import { Canvas, useFrame } from "@react-three/fiber";
 import { Bloom, EffectComposer } from "@react-three/postprocessing";
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 
 import { cn } from "@/lib/format";
@@ -109,8 +109,103 @@ function useDragToTurn() {
   }, []);
 }
 
+/**
+ * Render quality, adapted to the machine. The salon is bound by pixels, not geometry: on an
+ * M1 at a Retina pixel ratio of 2 it drew 18-27 fps, at 1.25 with 2x MSAA 56-79 fps. It starts
+ * there, steps down while frames run slow and up (to 1.5) while there is room to spare, and
+ * never climbs back to a level that was already too slow, so it settles instead of see-sawing.
+ * If a step down does not make frames faster, pixels were not the limit (a 30 fps energy
+ * saver, a busy CPU): it steps back up and leaves quality alone.
+ */
+const LEVELS = [
+  { dpr: 1, msaa: 0 },
+  { dpr: 1, msaa: 2 },
+  { dpr: 1.25, msaa: 2 },
+  { dpr: 1.5, msaa: 2 },
+];
+const START = 2;
+
+function Governor({ level, setLevel }: { level: number; setLevel: (l: number) => void }) {
+  const phase = useSalon((s) => s.phase);
+  const st = useRef({ t0: 0, frames: 0, slow: 0, fast: 0, skip: 2, peak: 0, ceiling: LEVELS.length - 1, before: 0, from: -1, frozen: false });
+  // the entrance is the heaviest view: inside, the room gets a fresh chance
+  useEffect(() => {
+    if (phase !== "open") return;
+    st.current.ceiling = LEVELS.length - 1;
+    st.current.skip = 2;
+    st.current.frozen = false;
+    st.current.from = -1;
+    if (level < START) setLevel(START);
+    // only on arrival
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+  useEffect(() => {
+    st.current.skip = 1; // the frame after a change reallocates render targets
+  }, [level]);
+  useFrame(() => {
+    const g = st.current;
+    const now = performance.now();
+    if (!g.t0) {
+      g.t0 = now;
+      return;
+    }
+    g.frames++;
+    const span = now - g.t0;
+    if (span < 1500) return;
+    const fps = (g.frames * 1000) / span;
+    g.frames = 0;
+    g.t0 = now;
+    if (g.frozen || document.hidden || (window as unknown as { __quality?: number }).__quality !== undefined) return;
+    if (g.skip > 0) {
+      g.skip--;
+      return;
+    }
+    if (g.from >= 0) {
+      // the first reading after a step down: did fewer pixels help?
+      const helped = fps > g.before * 1.1;
+      const from = g.from;
+      g.from = -1;
+      if (!helped) {
+        g.frozen = true;
+        setLevel(from);
+        return;
+      }
+    }
+    g.peak = Math.max(g.peak, fps);
+    const hz = g.peak > 100 ? 120 : 60; // the display, judged by the fastest it has ever drawn
+    if (fps < hz * 0.88) {
+      g.fast = 0;
+      if (++g.slow >= 2 && level > 0) {
+        g.slow = 0;
+        g.ceiling = level - 1;
+        g.before = fps;
+        g.from = level;
+        setLevel(level - 1);
+      }
+    } else if (fps > hz * 0.97) {
+      g.slow = 0;
+      if (++g.fast >= 4 && level < g.ceiling) {
+        g.fast = 0;
+        setLevel(level + 1);
+      }
+    } else {
+      g.slow = 0;
+      g.fast = 0;
+    }
+  });
+  return null;
+}
+
+function useQuality() {
+  const [level, setLevel] = useState(() => (typeof window === "undefined" ? START : ((window as unknown as { __quality?: number }).__quality ?? START)));
+  const cap = typeof window === "undefined" ? 2 : Math.max(1, window.devicePixelRatio || 1);
+  const q = LEVELS[level];
+  return { level, setLevel, dpr: Math.min(q.dpr, cap), msaa: q.msaa };
+}
+
 export function Salon() {
   useDragToTurn();
+  const quality = useQuality();
   // the music steps back whenever she speaks
   useEffect(() => useSalon.subscribe((s, prev) => s.speech !== prev.speech && duckAmbience(!!s.speech)), []);
   useEffect(() => {
@@ -131,7 +226,7 @@ export function Salon() {
       <div className="fixed inset-0 z-0 bg-[#120d0a]">
         <Canvas
           shadows
-          dpr={[1, 2]}
+          dpr={quality.dpr}
           camera={{ fov: 36, near: 0.03, far: 80, position: [0, 1.62, 8.2] }}
           gl={{ antialias: true, toneMapping: THREE.NeutralToneMapping, toneMappingExposure: 1.0, powerPreference: "high-performance" }}
           onCreated={(st) => {
@@ -140,8 +235,9 @@ export function Salon() {
             w.__r3f = st;
           }}
         >
+          <Governor level={quality.level} setLevel={quality.setLevel} />
           <SalonScene />
-          <EffectComposer multisampling={4}>
+          <EffectComposer multisampling={quality.msaa}>
             <Bloom mipmapBlur intensity={0.55} luminanceThreshold={0.92} luminanceSmoothing={0.15} radius={0.6} />
           </EffectComposer>
         </Canvas>

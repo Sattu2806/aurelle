@@ -117,7 +117,7 @@ export function Room() {
             mirror={0.35}
             mixStrength={0.9}
             blur={[260, 80]}
-            resolution={1024}
+            resolution={512}
             mixBlur={0.6}
             depthScale={0}
             toneMapped={false}

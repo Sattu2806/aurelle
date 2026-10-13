@@ -13,6 +13,7 @@
     "db:seed": "prisma db seed",
     "postinstall": "prisma generate",
     "ask": "tsx --conditions=react-server scripts/ask.ts",
+    "voice:greeting": "tsx --conditions=react-server scripts/record-greeting.ts",
     "models": "sh blender/render_all.sh"
   },
   "dependencies": {

@@ -10,7 +10,16 @@ import type { visemeTimeline } from "@/components/salon/visemes";
 
 export type Gesture = "greet" | "present-left" | "present-right" | "present-front" | "nod" | "welcome";
 
-export type Speech = { id: number; text: string; startedAt: number; timeline: ReturnType<typeof visemeTimeline>; shift: number };
+export type Speech = {
+  id: number;
+  text: string;
+  startedAt: number;
+  timeline: ReturnType<typeof visemeTimeline>;
+  shift: number;
+  /** with real audio: where in the timeline the voice is now (seconds), and how loud (0–1) */
+  progress?: () => number;
+  level?: () => number;
+};
 
 type State = {
   /** gate: the closed doors; entering: the walk in; open: the salon is yours */

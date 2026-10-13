@@ -32,8 +32,23 @@ the 22 Microsoft viseme shape keys. Nothing is canned animation: every frame
 (`src/components/salon/Consultant.tsx`) starts from the rest pose and layers a clasped-hands
 stance (arms aimed in world space), breathing, weight shift, gaze and head turn towards the
 customer, blinks, a smile, gestures on cue (a bow with a hand to the chest, an open palm towards
-the vitrine she is presenting, nods) and lip-sync: the reply is spoken with the browser's own
-speech synthesis and the same text drives the visemes, re-synced on every spoken word.
+the vitrine she is presenting, nods) and lip-sync driven by her actual voice.
+
+Her voice is Gemini's speech model (`gemini-3.8-flash-tts`, the warm "Sulafat" voice), spoken
+by the server as the agent writes (`src/server/voice.ts`): the first sentence is voiced on its
+own so she starts quickly, the rest follows in one more request, and the 16-bit PCM streams to
+the browser inside the same NDJSON response as the text and actions. The key stays on the
+server and there is no open text-to-speech endpoint: only words the concierge actually said are
+voiced. In the browser (`src/components/salon/voice.ts`) the audio plays through WebAudio and the
+mouth follows it: the viseme timeline is stretched to the clip's real length and gated by its
+loudness, so her lips close in every pause. The greeting is a pre-recorded clip of the same voice
+(`pnpm voice:greeting`). Rupees are read the Indian way ("1 lakh 25 thousand rupees"). With no key,
+or when the speech quota runs out, the browser's own speech synthesis takes over with a woman's
+voice (never a man's: if the system has none, she mouths the words silently).
+
+The brows and lashes are MakeHuman cards fitted to the stock face; on hers a third of the brow
+vertices ended up under the skin, so the build seats every brow vertex half a millimetre above the
+skin along its normal (`seat_brows`), and the web draws them skinned like the rest of her.
 
 ### The room
 
@@ -125,6 +140,9 @@ Keys are optional:
 
 - `OPENAI_API_KEY` (default model `gpt-5.4-mini`) or `GEMINI_API_KEY` (default `gemini-flash-lite-latest`,
   through Gemini's OpenAI-compatible endpoint). Without either, the offline concierge answers.
+- `GEMINI_API_KEY` also gives the consultant her voice (`TTS_VOICE`, default `Sulafat`; `TTS_MODEL` to
+  pin a model; `TTS_PROVIDER=off` to disable). Each speech model has its own per-minute quota: on a
+  429 the next one is tried, and when none is left the browser's voice takes over.
 - `STRIPE_SECRET_KEY` (test mode only; live keys are refused) turns checkout into Stripe Checkout,
   with `STRIPE_WEBHOOK_SECRET` for `/api/webhooks/stripe`. Without it, checkout runs a clearly
   labelled demo payment step.
@@ -149,7 +167,18 @@ playing the whole showroom script, rupee parsing and the price guard, search, an
 from the database, taking stock once and emptying the bag.
 
 `scripts/journey.mjs` plays a conversation in real headless Chrome (Metal WebGL) and screenshots
-each turn; `scripts/shoot.mjs` captures pages, `MOBILE=1` for a 390 × 844 phone.
+each turn; `scripts/shoot.mjs` captures pages, `MOBILE=1` for a 390 × 844 phone;
+`scripts/voicecheck.mjs` traces her speech (clip or stream, loudness) through a visit.
+
+### Frame rate
+
+The salon is bound by pixels, not geometry: switching off the floor reflection, the diamonds or the
+consultant changed almost nothing, while the pixel ratio changed everything. On an M1 at a Retina
+ratio of 2 it drew 18-27 fps; at 1.25 with 2x MSAA, 56-79 fps. `Salon.tsx` starts there and a small
+governor adapts: down a step while frames run slow, up to 1.5 when there is room, never back up to
+a level that was too slow, and if a step down does not help (a 30 fps energy saver) it restores
+quality and stops. `node scripts/perf.mjs` measures uncapped frame times at the gate, the greeting
+and with a piece floating (`LEVEL=n` pins a level).
 
 ## Layout
 
@@ -167,7 +196,7 @@ src/server/            catalogue, cart, orders, Stripe, session
 ## Deploying
 
 Vercel with a hosted Postgres (Neon works): set `DATABASE_URL`, run `pnpm db:migrate && pnpm db:seed`
-against it once, add the optional keys, and point a Stripe test webhook at
+against it once, add the optional keys (`GEMINI_API_KEY` for her answers and her voice), and point a Stripe test webhook at
 `/api/webhooks/stripe` (`checkout.session.completed`, `checkout.session.expired`,
 `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`).
 
@@ -178,6 +207,8 @@ against it once, add the optional keys, and point a Stripe test webhook at
 - Aurelle, its pieces and prices are invented. The photographs are Cycles renders, not photography,
   and there are no photographs of the pieces being worn yet: Gemini's image models can generate
   them from the renders, but their free tier allows no requests.
-- Voice is input only, through the browser's Web Speech API where available (Chrome, Edge, Safari).
+- Speaking to her uses the browser's Web Speech API where available (Chrome, Edge, Safari).
+- Gemini's speech models add a second or so before she starts a reply, on top of the agent's own
+  time; the free tier's per-minute quota is enough for a demo, not for heavy traffic.
 - Stripe Checkout and the webhook are implemented but have not been run against a Stripe account
   here; the demo payment path is what the tests and screenshots exercise.

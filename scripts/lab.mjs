@@ -7,7 +7,7 @@ const b = await puppeteer.launch({
   executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   headless: "new",
   args: ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--window-size=1200,900"],
-  defaultViewport: { width: 1200, height: 900 },
+  defaultViewport: { width: 1200, height: 900, deviceScaleFactor: Number(process.env.DPR ?? 1) },
 });
 const p = await b.newPage();
 p.on("pageerror", (e) => console.log("[pageerror]", e.message));

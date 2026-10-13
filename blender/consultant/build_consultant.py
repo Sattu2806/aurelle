@@ -29,7 +29,7 @@ LOOK = dict(
            "cupsize": 0.45, "firmness": 0.6, "race": {"asian": 0.5, "caucasian": 0.5, "african": 0.0}},
     skin="onlytheghosts_young_eurasian_female.mhmat",
     eyes="low-poly.mhclo",
-    eyebrows="eyebrow006.mhclo",
+    eyebrows="eyebrow010.mhclo",  # a soft, groomed arch with some fullness
     eyelashes="eyelashes02.mhclo",
     teeth="teeth_base.mhclo",
     tongue="tongue01.mhclo",
@@ -148,6 +148,7 @@ def export(basemesh):
     for child in [root, *ObjectService.get_list_of_children(root)]:
         if child.type == "MESH":
             keep_only_visemes(child)
+    seat_brows(export_base, ObjectService.get_list_of_children(root))
     # web-sized textures
     for img in bpy.data.images:
         if img.size[0] > 2048 or img.size[1] > 2048:
@@ -213,6 +214,41 @@ def keep_only_visemes(obj):
         k = obj.shape_key_add(name=name, from_mix=False)
         k.data.foreach_set("co", shaped + visemes[name])
     print("SHAPEKEYS", obj.name, len(visemes))
+
+
+BROW_CLEARANCE = 0.0005  # metres above the skin
+
+
+def seat_brows(body, objects):
+    """Lay the brow cards on the skin.
+
+    MPFB fits the brows to the stock brow ridge; on this face a third of their vertices end up
+    inside the skin (by up to 0.6 mm), so the low-poly head that the web draws hides patches of
+    them. Each vertex moves along the nearest skin normal to sit just above the surface.
+    """
+    import bmesh
+    from mathutils.bvhtree import BVHTree
+
+    bm = bmesh.new()
+    bm.from_mesh(body.data)
+    bm.transform(body.matrix_world)
+    bm.normal_update()
+    tree = BVHTree.FromBMesh(bm)
+    for o in objects:
+        if o.type != "MESH" or "eyebrow" not in o.name.lower():
+            continue
+        mw = o.matrix_world
+        inv = mw.inverted()
+        moved = []
+        for v in o.data.vertices:
+            p = mw @ v.co
+            loc, n, _, _ = tree.find_nearest(p)
+            s = (p - loc).dot(n)
+            v.co = inv @ (p + n * (BROW_CLEARANCE - s))
+            moved.append(abs(BROW_CLEARANCE - s) * 1000)
+        o.data.update()
+        print(f"SEAT {o.name}: {len(moved)} verts, moved up to {max(moved):.2f} mm")
+    bm.free()
 
 
 def preview(basemesh):
