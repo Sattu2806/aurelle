@@ -1,0 +1,236 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Aurelle score</title>
+<script>
+/*
+ * The film's score, rendered offline. It grows from the salon's own ambience (the same
+ * Dmaj9 → Bm11 → Gmaj7#11 → A6/9 progression and the Rhodes bell), adds strings, a sub and
+ * a few cinematic marks placed on the edit: a riser into the doors, low hits on the reveals,
+ * glints when a piece appears, and a held tonic under the logo.
+ *
+ * window.render({ seconds, cues: [{ at, kind }], intensity: [[t, 0..1], ...] }) → WAV base64
+ */
+const RATE = 48000;
+const CHORDS = [
+  [50, 57, 62, 64, 66, 69],
+  [47, 54, 59, 61, 64, 66],
+  [43, 50, 55, 59, 61, 66],
+  [45, 52, 57, 59, 61, 66],
+];
+const BAR = 6.4;
+const hz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+let seed = 7;
+const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+
+function room(ac, secs = 4.2, dark = 0.3) {
+  const len = Math.floor(RATE * secs);
+  const ir = ac.createBuffer(2, len, RATE);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = ir.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      lp += (rnd() * 2 - 1 - lp) * (0.4 - dark * t);
+      d[i] = lp * Math.pow(1 - t, 2.4);
+    }
+  }
+  const c = ac.createConvolver();
+  c.buffer = ir;
+  return c;
+}
+
+function voiceAt(ac, dest, { type, f, at, len, peak, attack, release, cutoff, pan = 0, detune = 0 }) {
+  const o = ac.createOscillator();
+  o.type = type;
+  o.frequency.value = f;
+  o.detune.value = detune;
+  const lp = ac.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.setValueAtTime(cutoff[0], at);
+  lp.frequency.linearRampToValueAtTime(cutoff[1], at + len);
+  lp.Q.value = 0.3;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0, at);
+  g.gain.linearRampToValueAtTime(peak, at + attack);
+  g.gain.setValueAtTime(peak, at + Math.max(attack, len - release));
+  g.gain.linearRampToValueAtTime(0, at + len + release * 0.6);
+  const p = ac.createStereoPanner();
+  p.pan.value = pan;
+  o.connect(lp).connect(g).connect(p).connect(dest);
+  o.start(at);
+  o.stop(at + len + release + 0.1);
+}
+
+function bell(ac, dest, note, at, vel, pan = 0) {
+  const car = ac.createOscillator();
+  const mod = ac.createOscillator();
+  const mg = ac.createGain();
+  const g = ac.createGain();
+  const p = ac.createStereoPanner();
+  p.pan.value = pan;
+  car.frequency.value = hz(note);
+  mod.frequency.value = hz(note) * 14;
+  mg.gain.setValueAtTime(hz(note) * 1.6, at);
+  mg.gain.exponentialRampToValueAtTime(1, at + 1.3);
+  g.gain.setValueAtTime(0, at);
+  g.gain.linearRampToValueAtTime(vel, at + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0006, at + 4.5);
+  mod.connect(mg).connect(car.frequency);
+  car.connect(g).connect(p).connect(dest);
+  car.start(at);
+  mod.start(at);
+  car.stop(at + 4.6);
+  mod.stop(at + 4.6);
+}
+
+function noise(ac, secs) {
+  const b = ac.createBuffer(1, Math.floor(RATE * secs), RATE);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = rnd() * 2 - 1;
+  const s = ac.createBufferSource();
+  s.buffer = b;
+  return s;
+}
+
+function riser(ac, dest, end, secs = 3.2) {
+  const at = Math.max(0, end - secs);
+  const n = noise(ac, secs + 0.2);
+  const bp = ac.createBiquadFilter();
+  bp.type = "bandpass";
+  bp.Q.value = 1.4;
+  bp.frequency.setValueAtTime(300, at);
+  bp.frequency.exponentialRampToValueAtTime(7000, end);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.exponentialRampToValueAtTime(0.16, end - 0.05);
+  g.gain.linearRampToValueAtTime(0, end + 0.08);
+  n.connect(bp).connect(g).connect(dest);
+  n.start(at);
+}
+
+function hit(ac, dest, at, size = 1) {
+  // a low boom: a falling sine and a soft thump of filtered noise
+  const o = ac.createOscillator();
+  o.type = "sine";
+  o.frequency.setValueAtTime(82, at);
+  o.frequency.exponentialRampToValueAtTime(34, at + 1.6);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0, at);
+  g.gain.linearRampToValueAtTime(0.55 * size, at + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0008, at + 3.2);
+  o.connect(g).connect(dest);
+  o.start(at);
+  o.stop(at + 3.3);
+  const n = noise(ac, 1.2);
+  const lp = ac.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = 420;
+  const ng = ac.createGain();
+  ng.gain.setValueAtTime(0.28 * size, at);
+  ng.gain.exponentialRampToValueAtTime(0.0005, at + 0.9);
+  n.connect(lp).connect(ng).connect(dest);
+  n.start(at);
+}
+
+function glint(ac, dest, at) {
+  for (const [i, n] of [86, 93, 98].entries()) bell(ac, dest, n, at + i * 0.07, 0.03 - i * 0.006, i - 1);
+}
+
+window.render = async ({ seconds, cues = [], intensity = [[0, 0.6]] }) => {
+  seed = 7;
+  const ac = new OfflineAudioContext(2, Math.ceil(seconds * RATE), RATE);
+  const master = ac.createGain();
+  const comp = ac.createDynamicsCompressor();
+  comp.threshold.value = -16;
+  comp.ratio.value = 3;
+  comp.attack.value = 0.02;
+  comp.release.value = 0.4;
+  master.connect(comp).connect(ac.destination);
+  // the arrangement's level follows the edit
+  const level = (t) => {
+    let v = intensity[0][1];
+    for (let i = 0; i < intensity.length; i++) {
+      const [t0, v0] = intensity[i];
+      const next = intensity[i + 1];
+      if (t >= t0 && (!next || t < next[0])) v = next ? v0 + ((t - t0) / (next[0] - t0)) * (next[1] - v0) : v0;
+    }
+    return v;
+  };
+  const bus = ac.createGain();
+  const verb = room(ac);
+  const wet = ac.createGain();
+  wet.gain.value = 0.6;
+  const dry = ac.createGain();
+  dry.gain.value = 0.5;
+  bus.connect(dry).connect(master);
+  bus.connect(verb).connect(wet).connect(master);
+  const fx = ac.createGain(); // marks: through the room, a little drier
+  const fxVerb = room(ac, 5, 0.25);
+  fx.connect(master);
+  fx.connect(fxVerb).connect(wet);
+  // the music's own envelope
+  bus.gain.setValueAtTime(0, 0);
+  for (let t = 0; t <= seconds; t += 0.25) bus.gain.linearRampToValueAtTime(level(t), t);
+  bus.gain.linearRampToValueAtTime(0, seconds);
+
+  const bars = Math.ceil(seconds / BAR) + 1;
+  for (let b = 0; b < bars; b++) {
+    const at = b * BAR;
+    const end = cues.find((c) => c.kind === "final");
+    // the last bars hold the tonic under the logo
+    const chord = end && at >= end.at - 0.5 ? CHORDS[0] : CHORDS[b % CHORDS.length];
+    const L = level(at + BAR / 2);
+    for (const n of chord) {
+      for (const [det, pan] of [[-7, -0.45], [6, 0.45]]) {
+        voiceAt(ac, bus, { type: "triangle", f: hz(n), at, len: BAR, peak: 0.016, attack: 2.6, release: 2.2, cutoff: [700, 1300], pan, detune: det });
+      }
+    }
+    // strings: the upper voices, sawtooth and slow
+    if (L > 0.45)
+      for (const n of chord.slice(2)) voiceAt(ac, bus, { type: "sawtooth", f: hz(n + 12), at, len: BAR, peak: 0.0042 * L, attack: 3.2, release: 2.4, cutoff: [900, 2200], pan: rnd() * 1.2 - 0.6, detune: rnd() * 8 - 4 });
+    // the floor
+    voiceAt(ac, bus, { type: "sine", f: hz(chord[0] - 12), at, len: BAR, peak: 0.07 * Math.max(0.4, L), attack: 2.2, release: 1.8, cutoff: [400, 400] });
+    // the Rhodes, sparse, never the same twice
+    const count = L > 0.7 ? 3 : 2;
+    for (let i = 0; i < count; i++) {
+      const n = chord[2 + Math.floor(rnd() * (chord.length - 2))] + 12;
+      bell(ac, bus, n, at + 0.7 + i * (BAR / (count + 0.4)) + rnd() * 0.35, 0.03 + rnd() * 0.02, rnd() * 0.8 - 0.4);
+    }
+  }
+  for (const c of cues) {
+    if (c.kind === "rise") riser(ac, fx, c.at, c.secs ?? 3.2);
+    else if (c.kind === "hit") hit(ac, fx, c.at, c.size ?? 1);
+    else if (c.kind === "glint") glint(ac, fx, c.at);
+    else if (c.kind === "final") hit(ac, fx, c.at, 0.8);
+  }
+
+  const buf = await ac.startRendering();
+  // 16-bit stereo WAV
+  const n = buf.length;
+  const out = new DataView(new ArrayBuffer(44 + n * 4));
+  const w = (o, s) => [...s].forEach((ch, i) => out.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, "RIFF");
+  out.setUint32(4, 36 + n * 4, true);
+  w(8, "WAVE");
+  w(12, "fmt ");
+  out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true);
+  out.setUint16(22, 2, true);
+  out.setUint32(24, RATE, true);
+  out.setUint32(28, RATE * 4, true);
+  out.setUint16(32, 4, true);
+  out.setUint16(34, 16, true);
+  w(36, "data");
+  out.setUint32(40, n * 4, true);
+  const l = buf.getChannelData(0);
+  const r = buf.getChannelData(1);
+  for (let i = 0; i < n; i++) {
+    out.setInt16(44 + i * 4, Math.max(-1, Math.min(1, l[i])) * 32767, true);
+    out.setInt16(46 + i * 4, Math.max(-1, Math.min(1, r[i])) * 32767, true);
+  }
+  const bytes = new Uint8Array(out.buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+};
+</script>

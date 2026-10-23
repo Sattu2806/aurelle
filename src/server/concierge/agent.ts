@@ -14,6 +14,16 @@ import { allowedAmounts, systemPrompt, unknownAmounts } from "./prompt";
 import { runTool, toolDefinitions, type TurnState } from "./tools";
 
 const MAX_STEPS = 6;
+
+/**
+ * A request for the room to do something: show, compare, zoom, change, add, buy. If the model
+ * answers one of these in words alone ("here they are side by side") it is describing an action
+ * it never took, so that first answer is held back and the model is asked again, required to
+ * call a tool.
+ */
+const ASKS_FOR_ACTION =
+  /\b(show|see|compare|both|together|side by side|zoom|closer|rotate|turn|spin|change|switch|swap|add|bag|checkout|check out|buy|open|bring|take me)\b|\bin (rose|white|yellow)\b/i;
+export const asksForAction = (text: string) => ASKS_FOR_ACTION.test(text);
 const HISTORY = 14;
 
 type Provider =
@@ -162,6 +172,9 @@ export async function* llmTurn(p: Extract<Provider, { client: OpenAI }>, state: 
   const tools = toolDefinitions(state.catalogue.map((x) => x.slug));
   const usage: Usage = { input: 0, output: 0 };
   let said = "";
+  const lastUser = [...req.messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  let hold = asksForAction(lastUser); // the first answer waits until we know it acted
+  let forced = false;
 
   for (let step = 0; step < MAX_STEPS; step++) {
     const request = (effort?: string) =>
@@ -169,7 +182,7 @@ export async function* llmTurn(p: Extract<Provider, { client: OpenAI }>, state: 
         model: p.model,
         messages,
         tools,
-        tool_choice: "auto",
+        tool_choice: forced ? "required" : "auto",
         stream: true,
         stream_options: { include_usage: true },
         ...(effort ? { reasoning_effort: effort as "low" } : {}),
@@ -184,6 +197,7 @@ export async function* llmTurn(p: Extract<Provider, { client: OpenAI }>, state: 
       stream = await request();
     }
     let text = "";
+    const held: string[] = [];
     const calls = new Map<number, CallAcc>();
     for await (const chunk of stream) {
       if (chunk.usage) {
@@ -196,6 +210,10 @@ export async function* llmTurn(p: Extract<Provider, { client: OpenAI }>, state: 
         // keep sentences from separate steps apart
         const piece = text === "" && said && !/\s$/.test(said) ? ` ${delta.content}` : delta.content;
         text += delta.content;
+        if (hold) {
+          held.push(piece);
+          continue;
+        }
         said += piece;
         yield { type: "text", delta: piece };
       }
@@ -216,6 +234,20 @@ export async function* llmTurn(p: Extract<Provider, { client: OpenAI }>, state: 
         calls.set(key, acc);
       }
     }
+    if (hold) {
+      hold = false;
+      if (calls.size === 0 && !forced) {
+        // words without an action: ask again, this time a tool call is required
+        forced = true;
+        step--;
+        continue;
+      }
+      for (const piece of held) {
+        said += piece;
+        yield { type: "text", delta: piece };
+      }
+    }
+    forced = false;
     if (calls.size === 0) break;
     const list = [...calls.values()].map((c, i) => ({ ...c, id: c.id || `call_${step}_${i}` }));
     messages.push({

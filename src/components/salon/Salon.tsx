@@ -196,9 +196,14 @@ function Governor({ level, setLevel }: { level: number; setLevel: (l: number) =>
   return null;
 }
 
+type Pin = number | { dpr: number; msaa: number }; // window.__quality, for the probe and the film
+
 function useQuality() {
-  const [level, setLevel] = useState(() => (typeof window === "undefined" ? START : ((window as unknown as { __quality?: number }).__quality ?? START)));
+  const pin = typeof window === "undefined" ? undefined : (window as unknown as { __quality?: Pin }).__quality;
+  const [level, setLevel] = useState(() => (typeof pin === "number" ? pin : START));
   const cap = typeof window === "undefined" ? 2 : Math.max(1, window.devicePixelRatio || 1);
+  // the film renders frame by frame, so it can afford a supersampled picture
+  if (pin && typeof pin === "object") return { level, setLevel, dpr: pin.dpr, msaa: pin.msaa };
   const q = LEVELS[level];
   return { level, setLevel, dpr: Math.min(q.dpr, cap), msaa: q.msaa };
 }

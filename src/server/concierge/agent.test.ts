@@ -32,6 +32,34 @@ const call = (id: string, name: string, args: object, extra?: object) => ({
 });
 
 describe("the tool loop", () => {
+  it("never lets words stand in for an action: a request answered without a tool is asked again with one required", async () => {
+    const { client, requests } = fakeClient([
+      [{ choices: [{ delta: { content: "Here they are, side by side." } }] }],
+      [call("c1", "compare_products", { slugs: ["aurora-necklace", "celestine-necklace"] })],
+      [{ choices: [{ delta: { content: "Here they are, side by side." } }] }],
+    ]);
+    const state = await turnState();
+    const events: ConciergeEvent[] = [];
+    for await (const ev of llmTurn({ name: "gemini", client, model: "fake" }, state, { messages: [{ role: "user", content: "Show me both together." }], context: { stage: { mode: "product", slug: "celestine-necklace" }, shown: ["aurora-necklace", "celestine-necklace"] } })) {
+      if (ev.type !== "usage") events.push(ev);
+    }
+    expect(requests.map((r) => (r as { tool_choice: string }).tool_choice)).toEqual(["auto", "required", "auto"]);
+    expect(events.filter((e) => e.type === "action").map((e) => (e as { action: { type: string } }).action.type)).toEqual(["compare"]);
+    // the unbacked first answer was never shown
+    expect(events.filter((e) => e.type === "text").map((e) => (e as { delta: string }).delta).join("")).toBe("Here they are, side by side.");
+  });
+
+  it("passes a plain question straight through", async () => {
+    const { client, requests } = fakeClient([[{ choices: [{ delta: { content: "It is 18 carat gold." } }] }]]);
+    const state = await turnState();
+    const out: string[] = [];
+    for await (const ev of llmTurn({ name: "gemini", client, model: "fake" }, state, { messages: [{ role: "user", content: "What is it made of?" }], context: { stage: { mode: "home" }, shown: [] } })) {
+      if (ev.type === "text") out.push(ev.delta);
+    }
+    expect(requests).toHaveLength(1);
+    expect(out.join("")).toBe("It is 18 carat gold.");
+  });
+
   it("keeps Gemini's parallel calls apart (they arrive without an index) and echoes thought signatures", async () => {
     const sig = { google: { thought_signature: "abc" } };
     const { client, requests } = fakeClient([

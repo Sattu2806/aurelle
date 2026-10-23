@@ -62,12 +62,19 @@ export async function* speak(text: string, signal?: AbortSignal): AsyncGenerator
   let lastError = "";
   for (const model of MODELS) {
     if ((restingUntil.get(model) ?? 0) > Date.now()) continue;
-    const res = await fetch(`${BASE}/${model}:streamGenerateContent?alt=sse`, {
-      method: "POST",
-      headers: { "x-goog-api-key": key, "content-type": "application/json" },
-      body,
-      signal,
-    }).catch((e: Error) => e);
+    const post = () =>
+      fetch(`${BASE}/${model}:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "x-goog-api-key": key, "content-type": "application/json" },
+        body,
+        signal,
+      }).catch((e: Error) => e);
+    let res = await post();
+    // a dropped connection is worth one more try before giving up on the voice
+    if (res instanceof Error && !signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 400));
+      res = await post();
+    }
     if (res instanceof Error) {
       lastError = res.message;
       continue;

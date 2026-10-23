@@ -111,7 +111,11 @@ function SalonPiece({ slug, metal, anchor, mode, lit }: { slug: string; metal: M
       const up = right.clone().cross(fwd).normalize();
       const side = mode === "compare-0" ? -1 : mode === "compare-1" ? 1 : 0;
       const dist = side ? 0.78 : 0.62;
-      const point = camera.position.clone().addScaledVector(fwd, dist).addScaledVector(right, side * 0.2 + (side ? 0 : 0.05)).addScaledVector(up, -0.015);
+      // how much room there is across the view at that distance: a phone held upright has little
+      const cam = camera as THREE.PerspectiveCamera;
+      const halfWidth = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * dist * cam.aspect;
+      const spread = Math.min(0.2, halfWidth * 0.52);
+      const point = camera.position.clone().addScaledVector(fwd, dist).addScaledVector(right, side * spread + (side ? 0 : Math.min(0.05, halfWidth * 0.12))).addScaledVector(up, -0.015);
       // the focus: its look-at point lands on `point`, its camera direction faces the customer
       const f = prepared.focus[side ? "home" : v.focus] ?? prepared.focus.home;
       let target = new THREE.Vector3(0, 0, 0);
@@ -128,7 +132,7 @@ function SalonPiece({ slug, metal, anchor, mode, lit }: { slug: string; metal: M
       quat = frameRotation(dirN, new THREE.Vector3(0, 1, 0), toViewer, up);
       const turnQ = new THREE.Quaternion().setFromAxisAngle(up, v.yaw).multiply(new THREE.Quaternion().setFromAxisAngle(right, v.pitch));
       quat.premultiply(turnQ);
-      scale = ((side ? COMPARE_RADIUS : LOUPE_RADIUS) / radius) * (side ? 1 : v.zoom);
+      scale = ((side ? Math.min(COMPARE_RADIUS, spread * 0.5) : LOUPE_RADIUS) / radius) * (side ? 1 : v.zoom);
       // place so the focus point (scaled, rotated) sits at `point`
       pos = point.clone().sub(target.clone().multiplyScalar(scale).applyQuaternion(quat));
       if (side) quat.premultiply(new THREE.Quaternion().setFromAxisAngle(up, Math.sin(t * 0.5) * 0.35));

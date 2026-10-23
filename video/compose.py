@@ -1,212 +1,178 @@
-"""Assemble the Aurelle demo film: title cards and showroom footage into one MP4.
+"""Assemble the Aurelle film: title cards, the salon footage, her voice and the score.
 
-    uv run --no-project --with imageio-ffmpeg python compose.py
+    uv run --no-project --with numpy python video/compose.py            # 16:9, 1920x1080
+    uv run --no-project --with numpy python video/compose.py --vertical # 9:16, 1080x1920
 
-imageio-ffmpeg brings a complete ffmpeg (libx264, xfade) without installing
-anything system-wide; the one Playwright ships encodes nothing but VP8.
-
-App clips were captured as a screencast: frames arrive only when the page
-repaints, each with the time it was drawn. So a clip is rebuilt as a list of
-frames with *durations* and resampled to a constant 30fps — real timing,
-preserved. The one exception is the stretch spent waiting on the models,
-which record.mjs marks and shows a "sped up" badge for; only that stretch
-is compressed.
+record.mjs rendered the salon frame by frame on a virtual clock, so its clips are already
+a perfect 30 fps and need no retiming; its clips are also contiguous, so they join as one
+continuous shot. Her voice is rebuilt from the buffers the page scheduled (sample-exact
+against the picture). The score is rendered by score.mjs for this edit's exact length and
+cues, then ducked under her voice.
 """
 
-import bisect
 import json
 import subprocess
+import sys
 from pathlib import Path
 
-import imageio_ffmpeg
+import numpy as np
 
-FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 HERE = Path(__file__).resolve().parent
-WORK = HERE / ".work"
+VERTICAL = "--vertical" in sys.argv
+FORMAT = "vertical" if VERTICAL else "wide"
+WORK = HERE / ".work" / FORMAT
 OUT = HERE / "out"
 FPS = 30
-CROSSFADE = 0.6
+RATE = 48000
+SIZE = (1080, 1920) if VERTICAL else (1920, 1080)
 
-# Inside the wait on the models, each pipeline step is shown at real speed for
-# READ seconds — long enough to read its caption — and the dead time between
-# steps is squeezed to GAP. A uniform speed-up cannot do this: a 4-minute run
-# squeezed evenly into 8 seconds flashes each caption for a tenth of a second.
-READ = 2.4
-GAP = 0.35
-# Extra time on the caption showing when the wait begins, which otherwise
-# gets barely a second before the first compressed gap.
-HOLD = 0.8
+# the edit: cards and the salon's clips, joined in this order. ("salon", [clips]) is one shot.
+if VERTICAL:
+    EDIT = [("card", "open"), ("salon", ["arrival", "discover", "compare"]), ("card", "craft"), ("card", "outro")]
+else:
+    EDIT = [("card", "open"), ("salon", ["arrival", "discover", "diamonds", "checkout"]), ("card", "craft"), ("card", "how"), ("card", "outro")]
+FADE = 1.0  # crossfade between segments
 
-SEQUENCE = [
-    ("card", "hook"),
-    ("card", "title"),
-    ("clip", "showroom"),
-    ("card", "how"),
-    ("clip", "salon"),
-    ("card", "outro"),
-]
-
-ENCODE = ["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(FPS)]
-
-# Frames are JPEGs: full-range BT.601. Players, browsers and LinkedIn assume
-# limited-range BT.709 for HD video, and reading one as the other crushes the
-# blacks of a dark UI and shifts its accent colour. Convert once, and say so.
+ENCODE = ["-c:v", "libx264", "-preset", "slow", "-crf", "15", "-pix_fmt", "yuv420p", "-r", str(FPS)]
+# screenshots are full-range BT.601 JPEGs; video is limited-range BT.709 (see the dossier notes)
 TO_VIDEO_RANGE = "scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p"
-# The filter graph's frame properties override the encoder's flags, so the
-# final frames are stamped directly as well.
 SETPARAMS = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
 TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+# a light grade for the room: a touch of warmth and contrast, a soft vignette
+GRADE = "eq=contrast=1.04:saturation=1.03,colorbalance=rs=.015:gs=.004:bs=-.02:rh=.01:bh=-.015,vignette=angle=PI/5.2"
 
 
 def run(*args: str) -> None:
-    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
 
 
-def duration(path: Path) -> float:
-    probe = subprocess.run([FFMPEG, "-i", str(path)], capture_output=True, text=True).stderr
-    stamp = probe.split("Duration: ")[1].split(",")[0]
-    hours, minutes, seconds = stamp.split(":")
-    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+def card_frames(name: str) -> list[Path]:
+    return sorted((WORK / "cards" / name).glob("*.jpg"))
 
 
-def retime(meta: dict):
-    """Map real capture time onto video time, compressing the marked wait.
-
-    Returns the mapping and how many times faster the wait plays overall.
-    Built as piecewise-linear knots (real time, video time): 1x before the
-    wait, READ-second windows at 1x from each beat, GAP for everything else.
-    """
-    marks = meta.get("marks", {})
-    fast = marks.get("fast")
-    if not fast or len(fast) < 2:
-        return (lambda t: t), None
-    start, end = fast[0], fast[1]
-    beats = sorted(b for b in marks.get("beats", []) if start < b < end)
-
-    knots = [(start, start + HOLD)]
-    real, video = start, start + HOLD
-    for beat in beats:
-        keep_from, keep_to = max(beat, real), min(beat + READ, end)
-        if keep_from > real:
-            video += min(keep_from - real, GAP)
-            real = keep_from
-            knots.append((real, video))
-        if keep_to > real:
-            video += keep_to - real
-            real = keep_to
-            knots.append((real, video))
-    if end > real:
-        video += min(end - real, GAP)
-        knots.append((end, video))
-    shift = video - end
-
-    def mapped(t: float) -> float:
-        if t <= start:
-            return t
-        if t >= end:
-            return t + shift
-        for (r0, v0), (r1, v1) in zip(knots, knots[1:], strict=False):
-            if r0 <= t <= r1:
-                return v0 + (t - r0) * (v1 - v0) / (r1 - r0)
-        return t + shift
-
-    return mapped, (end - start) / (video - start)
-
-
-def encode_clip(name: str) -> Path:
-    folder = WORK / "clips" / name
-    meta = json.loads((folder / "frames.json").read_text())
-    # Frames can arrive a frame or two out of order. Their timestamps say when
-    # they were drawn, which is the order that matters; arrival order made
-    # negative gaps that, clamped to zero, stretched a 33s clip to 37s.
-    frames = sorted(meta["frames"], key=lambda frame: frame["t"])
-    mapped, factor = retime(meta)
-
-    # Resample here rather than handing ffmpeg a duration per captured frame:
-    # inside a compressed gap thousands of frames last microseconds each, and
-    # any floor on those durations adds up to seconds. For each output frame,
-    # take the latest captured frame drawn by then; a run of the same frame
-    # becomes one entry lasting a whole number of output frames.
-    times = [mapped(frame["t"]) for frame in frames]
-    base, last = times[0], mapped(meta["ended"])
-    picks = []
-    for index in range(round((last - base) * FPS)):
-        chosen = max(0, bisect.bisect_right(times, base + index / FPS) - 1)
-        if picks and picks[-1][0] == chosen:
-            picks[-1][1] += 1
-        else:
-            picks.append([chosen, 1])
-
-    lines = []
-    for chosen, count in picks:
-        lines.append(f"file '{folder / frames[chosen]['file']}'")
-        lines.append(f"duration {count / FPS:.6f}")
-    # The concat demuxer ignores the last duration unless the file repeats.
-    lines.append(f"file '{folder / frames[picks[-1][0]]['file']}'")
-    listing = WORK / f"{name}.concat"
-    listing.write_text("\n".join(lines) + "\n")
-
+def encode(name: str, frames: list[Path], grade: bool) -> Path:
+    seq = WORK / f"seq_{name}"
+    if seq.exists():
+        for f in seq.iterdir():
+            f.unlink()
+    seq.mkdir(exist_ok=True)
+    for i, f in enumerate(frames):
+        (seq / f"{i:06d}.jpg").symlink_to(f)
     out = WORK / f"seg_{name}.mp4"
-    source = ["-f", "concat", "-safe", "0", "-i", str(listing)]
-    run(*source, "-vf", f"fps={FPS},{TO_VIDEO_RANGE}", *ENCODE, *TAGS, str(out))
-    real = meta["ended"] - frames[0]["t"]
-    note = f", wait sped up {factor:.1f}x" if factor else ""
-    print(f"  {name}: {real:.1f}s captured -> {duration(out):.1f}s{note}")
+    vf = f"{GRADE},{TO_VIDEO_RANGE}" if grade else TO_VIDEO_RANGE
+    run("-framerate", str(FPS), "-i", str(seq / "%06d.jpg"), "-vf", vf, *ENCODE, *TAGS, str(out))
     return out
 
 
-def encode_card(name: str) -> Path:
-    out = WORK / f"seg_{name}.mp4"
-    source = ["-framerate", str(FPS), "-i", str(WORK / "cards" / name / "%06d.jpg")]
-    run(*source, "-vf", TO_VIDEO_RANGE, *ENCODE, *TAGS, str(out))
-    print(f"  {name}: {duration(out):.1f}s")
-    return out
+def voice_track(clips: list[str], start: float, total: float, track: np.ndarray) -> None:
+    """Place her voice, as the page played it, onto the film's timeline."""
+    offset = start
+    for name in clips:
+        folder = WORK / "clips" / name
+        meta = json.loads((folder / "clip.json").read_text())
+        for ev in json.loads((folder / "voice.json").read_text()):
+            pcm = np.frombuffer(__import__("base64").b64decode(ev["data"]), dtype="<i2").astype(np.float32) / 32767
+            if ev["rate"] != RATE:
+                n = int(len(pcm) * RATE / ev["rate"])
+                pcm = np.interp(np.arange(n) * ev["rate"] / RATE, np.arange(len(pcm)), pcm).astype(np.float32)
+            # frame k shows the clip's clock one step after it began
+            at = int(round((offset + ev["t"] - 1 / FPS) * RATE))
+            if at < 0:
+                pcm, at = pcm[-at:], 0
+            end = min(len(track), at + len(pcm))
+            track[at:end] += pcm[: end - at]
+        offset += meta["frames"] / FPS
+
+
+def write_wav(path: Path, mono: np.ndarray) -> None:
+    import wave
+
+    data = (np.clip(mono, -1, 1) * 32767).astype("<i2").tobytes()
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(data)
 
 
 def main() -> None:
     OUT.mkdir(exist_ok=True)
-    print("segments")
-    segments = [encode_card(name) if kind == "card" else encode_clip(name) for kind, name in SEQUENCE]
-    lengths = [duration(segment) for segment in segments]
+    segments = []  # (path, seconds, kind, name, clips)
+    for kind, what in EDIT:
+        if kind == "card":
+            frames = card_frames(what)
+            segments.append((encode(what, frames, False), len(frames) / FPS, kind, what, None))
+        else:
+            frames = [f for c in what for f in sorted((WORK / "clips" / c).glob("*.jpg"))]
+            segments.append((encode("salon", frames, True), len(frames) / FPS, kind, "salon", what))
+        print(f"  {segments[-1][3]}: {segments[-1][1]:.1f}s")
 
-    # One crossfade between each pair; each offset is where the next segment
-    # starts fading in, measured on the output timeline built so far.
-    inputs, chain, offset, previous = [], [], 0.0, "0:v"
-    for index, segment in enumerate(segments):
-        inputs += ["-i", str(segment)]
-        if index == 0:
-            offset = lengths[0]
+    # the timeline: where each segment starts once crossfades overlap them
+    starts, t = [], 0.0
+    for i, s in enumerate(segments):
+        starts.append(t)
+        t += s[1] - (FADE if i < len(segments) - 1 else 0)
+    total = t
+
+    # picture
+    inputs, chain, prev = [], [], "0:v"
+    for i, s in enumerate(segments):
+        inputs += ["-i", str(s[0])]
+        if i == 0:
             continue
-        offset -= CROSSFADE
-        label = f"v{index}"
-        chain.append(f"[{previous}][{index}:v]xfade=transition=fade:duration={CROSSFADE}:offset={offset:.3f}[{label}]")
-        offset += lengths[index]
-        previous = label
-    total = offset
-    fades = f"fade=t=in:st=0:d=0.5,fade=t=out:st={total - 0.9:.3f}:d=0.9"
-    chain.append(f"[{previous}]{fades},format=yuv420p,{SETPARAMS}[out]")
+        label = f"v{i}"
+        chain.append(f"[{prev}][{i}:v]xfade=transition=fade:duration={FADE}:offset={starts[i]:.3f}[{label}]")
+        prev = label
+    chain.append(f"[{prev}]fade=t=in:st=0:d=0.8,fade=t=out:st={total - 1.6:.3f}:d=1.6,format=yuv420p,{SETPARAMS}[out]")
+    picture = WORK / "picture.mp4"
+    run(*inputs, "-filter_complex", ";".join(chain), "-map", "[out]", *ENCODE, *TAGS, "-profile:v", "high", str(picture))
 
-    final = OUT / "aurelle-demo.mp4"
-    run(
-        *inputs,
-        "-filter_complex",
-        ";".join(chain),
-        "-map",
-        "[out]",
-        *ENCODE,
-        *TAGS,
-        "-profile:v",
-        "high",
-        "-movflags",
-        "+faststart",
-        str(final),
+    # her voice
+    voice = np.zeros(int(total * RATE) + RATE, dtype=np.float32)
+    cues, intensity = [], [[0, 0.32]]
+    for (path, secs, kind, name, clips), at in zip(segments, starts):
+        if kind == "salon":
+            voice_track(clips, at, total, voice)
+            arrival = json.loads((WORK / "clips" / clips[0] / "clip.json").read_text())["cues"]
+            enter = at + arrival["enter"]
+            cues += [{"at": enter + 0.15, "kind": "rise", "secs": 3.0}, {"at": enter + 0.2, "kind": "hit", "size": 0.9}]
+            intensity += [[at, 0.5], [enter, 0.55], [enter + 1.5, 0.95], [at + arrival["greeting"], 0.7], [at + arrival["greeting"] + 8, 0.5], [at + secs - 4, 0.55]]
+        elif name == "open":
+            intensity += [[at + 2.0, 0.42], [at + secs, 0.5]]
+        elif name == "craft":
+            cues.append({"at": at + 0.4, "kind": "hit", "size": 0.55})
+            cues += [{"at": at + 0.9 + i * 2.5, "kind": "glint"} for i in range(4)]
+            intensity += [[at, 0.85], [at + secs, 0.8]]
+        elif name == "how":
+            intensity += [[at, 0.72], [at + secs, 0.78]]
+        elif name == "outro":
+            cues.append({"at": at + 0.35, "kind": "final"})
+            intensity += [[at, 1.0], [total - 0.5, 0.0]]
+    voice_wav = WORK / "voice.wav"
+    write_wav(voice_wav, voice[: int(total * RATE)])
+    plan = WORK / "score-plan.json"
+    plan.write_text(json.dumps({"seconds": total, "cues": cues, "intensity": sorted(intensity)}))
+    score_wav = WORK / "score.wav"
+    subprocess.run(["node", str(HERE / "score.mjs"), str(plan), str(score_wav)], check=True)
+
+    # the mix: the score steps back under her voice; everything to YouTube's loudness
+    mix = WORK / "mix.m4a"
+    graph = (
+        "[1:a]highpass=f=90,equalizer=f=3200:t=q:w=1.2:g=2,aecho=0.85:0.4:38|61:0.08|0.05,pan=stereo|c0=c0|c1=c0,volume=1.0,asplit=2[v][key];"
+        "[0:a]volume=0.62[m];"
+        "[m][key]sidechaincompress=threshold=0.015:ratio=5:attack=60:release=900:makeup=1[duck];"
+        "[duck][v]amix=inputs=2:normalize=0,loudnorm=I=-14:TP=-1.2:LRA=11,"
+        f"afade=t=in:st=0:d=0.5,afade=t=out:st={total - 1.8:.3f}:d=1.8[a]"
     )
+    run("-i", str(score_wav), "-i", str(voice_wav), "-filter_complex", graph, "-map", "[a]", "-ar", str(RATE), "-c:a", "aac", "-b:a", "256k", str(mix))
 
-    # A poster frame for wherever the video is embedded: the title card, fully in.
-    run("-ss", "4.6", "-i", str(WORK / "seg_title.mp4"), "-frames:v", "1", str(OUT / "aurelle-demo-poster.jpg"))
-
-    size = final.stat().st_size / 1_000_000
-    print(f"\n{final.relative_to(HERE.parent)}  {duration(final):.1f}s  {size:.1f} MB")
+    final = OUT / ("aurelle-film-vertical.mp4" if VERTICAL else "aurelle-film.mp4")
+    run("-i", str(picture), "-i", str(mix), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy", "-shortest", "-movflags", "+faststart", str(final))
+    # a poster frame: her greeting
+    salon_at = starts[[s[2] for s in segments].index("salon")]
+    greet = json.loads((WORK / "clips" / "arrival" / "clip.json").read_text())["cues"]["greeting"]
+    run("-ss", f"{salon_at + greet + 2.5:.2f}", "-i", str(final), "-frames:v", "1", "-q:v", "2", str(final.with_suffix(".jpg")))
+    print(f"\n{final.relative_to(HERE.parent)}  {total:.1f}s  {final.stat().st_size / 1e6:.1f} MB")
 
 
 if __name__ == "__main__":
