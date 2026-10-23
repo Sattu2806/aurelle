@@ -219,7 +219,7 @@ const caption = (text, kicker = "") => page.evaluate((t, k) => window.__v.captio
 const cursor = (on) => page.evaluate((o) => window.__v.cursor(o), on);
 const INPUT = 'input[aria-label="Message your jewellery consultant"]';
 
-async function ask(text, settle = 0.9) {
+async function ask(text, settle = 0.9, clearCaption = false) {
   await cursor(true);
   await click(INPUT, 0.7);
   await hold(0.2);
@@ -228,6 +228,8 @@ async function ask(text, settle = 0.9) {
   await page.keyboard.press("Enter");
   await hold(0.25);
   await cursor(false);
+  // a caption must not ride onto the next page
+  if (clearCaption) await caption("");
   await hold(0.45); // she considers it
   // While the model thinks, the film's clock stands still: no frames are taken until its first
   // word or action arrives, however long that takes in real time. On screen: a breath of thought.
@@ -320,8 +322,7 @@ const WIDE = {
     await caption("She fills the bag", "Cart");
     await ask("Add the Célestine to my bag.");
     await caption("and opens checkout. Payment stays with you.", "Checkout");
-    await ask("I'm ready to buy.", 2.2);
-    await caption("");
+    await ask("I'm ready to buy.", 2.2, true);
     await hold(1);
   },
 };
