@@ -219,7 +219,16 @@ const caption = (text, kicker = "") => page.evaluate((t, k) => window.__v.captio
 const cursor = (on) => page.evaluate((o) => window.__v.cursor(o), on);
 const INPUT = 'input[aria-label="Message your jewellery consultant"]';
 
+// the speech models have per-minute quotas: space the questions out in real time (free in film time)
+const PACE_MS = Number(process.env.PACE ?? 40_000);
+let lastAsk = 0;
+export const silentTurns = [];
+
 async function ask(text, settle = 0.9, clearCaption = false) {
+  const wait = lastAsk + PACE_MS - Date.now();
+  if (lastAsk && wait > 0) await sleep(wait);
+  lastAsk = Date.now();
+  const voiced = await page.evaluate(() => window.__vt.voiceCount());
   await cursor(true);
   await click(INPUT, 0.7);
   await hold(0.2);
@@ -249,6 +258,10 @@ async function ask(text, settle = 0.9, clearCaption = false) {
     await sleep(120);
   }
   await untilQuiet(settle);
+  if ((await page.evaluate(() => window.__vt.voiceCount())) === voiced) {
+    silentTurns.push(text);
+    console.log(`⚠ no voice for "${text}"`);
+  }
 }
 
 // --- capture -------------------------------------------------------------------------

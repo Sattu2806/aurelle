@@ -152,6 +152,7 @@ export function virtualClock() {
       real.clearInterval(free);
     },
     now: () => vt,
+    voiceCount: () => voice.length,
     /** her voice since `from` (film ms), as 16-bit PCM in base64, with start times */
     voice(from = 0) {
       return voice
