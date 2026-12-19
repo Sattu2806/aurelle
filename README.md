@@ -14,6 +14,8 @@ one Next.js app.
 
 ![The salon](docs/showroom.jpg)
 
+**Build it yourself:** [TUTORIAL.md](TUTORIAL.md) walks through the whole project step by step, chapter by chapter, with a checkpoint after each.
+
 | Ask | What the salon does |
 | --- | --- |
 | "I'm looking for a gold necklace for my wife" | she gestures to the necklace wall; the Aurora pendant rises from its vitrine and floats before you |
