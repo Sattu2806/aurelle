@@ -46,6 +46,7 @@ const pcm = Buffer.alloc(track.length * 2);
 for (let i = 0; i < track.length; i++) pcm.writeInt16LE(Math.max(-1, Math.min(1, track[i])) * 32767, i * 2);
 const raw = join(WORK, "voice.pcm");
 writeFileSync(raw, pcm);
+if (process.env.NOMUX) process.exit(0); // mix.mjs takes it from here
 const final = join(OUT, "aurelle-tutorial.mp4");
 const r = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", join(OUT, "aurelle-tutorial-silent.mp4"),
   "-f", "s16le", "-ar", String(RATE), "-ac", "1", "-i", raw,
