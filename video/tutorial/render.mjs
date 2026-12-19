@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { BEATS, WPM } from "./beats.mjs";
+import { seconds } from "./timing.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VIDEO = join(HERE, "..");
@@ -31,11 +32,7 @@ const ENC = ["-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "
   "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 const RANGE = "scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p";
 
-/** How long a beat runs: its words at WPM, a breath after, never shorter than 3 s. */
-export function seconds(b) {
-  const words = b.say.trim() ? b.say.trim().split(/\s+/).length : 0;
-  return Math.max(b.min ?? 3, words ? (words / WPM) * 60 + 0.9 : 0);
-}
+
 
 function highlight(lang, code) {
   return code.split("\n").map((line) => hljs.highlight(line, { language: lang }).value);
