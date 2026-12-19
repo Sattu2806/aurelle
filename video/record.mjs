@@ -21,11 +21,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
 const argv = process.argv.slice(2);
 const VERTICAL = argv.includes("--vertical");
+// --tutorial: the silent footage for the build tutorial (no captions, a clip per demo moment, encoded as it is drawn)
+const TUTORIAL = argv.includes("--tutorial");
 const ONLY = argv.includes("--only") ? argv[argv.indexOf("--only") + 1] : null;
 const PORT = 5810;
 const SITE = process.env.URL ?? `http://127.0.0.1:${PORT}`;
 const FPS = 30;
-const WORK = join(HERE, ".work", VERTICAL ? "vertical" : "wide");
+const WORK = join(HERE, ".work", TUTORIAL ? "tutorial" : VERTICAL ? "vertical" : "wide");
 // laid out at a laptop width (or a phone's); every frame a full 1920x1080 (or 1080x1920),
 // the 3D drawn at a higher ratio still and scaled down: supersampled
 const VIEW = VERTICAL ? { width: 432, height: 768, deviceScaleFactor: 2.5 } : { width: 1280, height: 720, deviceScaleFactor: 1.5 };
@@ -145,7 +147,12 @@ async function frame() {
   await page.evaluate((ms) => window.__vt.step(ms), 1000 / FPS);
   if (!clip) return;
   const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 94, captureBeyondViewport: false });
-  clip.writes.push(writeFile(join(clip.dir, `${String(clip.n++).padStart(6, "0")}.jpg`), Buffer.from(data, "base64")));
+  const buf = Buffer.from(data, "base64");
+  clip.n++;
+  if (clip.ff) {
+    // straight into the encoder: a long take never lands on disk as thousands of JPEGs
+    if (!clip.ff.stdin.write(buf)) await new Promise((r) => clip.ff.stdin.once("drain", r));
+  } else clip.writes.push(writeFile(join(clip.dir, `${String(clip.n - 1).padStart(6, "0")}.jpg`), buf));
 }
 const hold = async (sec) => {
   for (let i = 0; i < Math.round(sec * FPS); i++) await frame();
@@ -215,7 +222,7 @@ async function drag(fromX, fromY, dx, sec = 1.6) {
   await page.mouse.up();
   pointer = { x: fromX + dx, y: fromY };
 }
-const caption = (text, kicker = "") => page.evaluate((t, k) => window.__v.caption(t, k), text, kicker);
+const caption = (text, kicker = "") => (TUTORIAL ? Promise.resolve() : page.evaluate((t, k) => window.__v.caption(t, k), text, kicker));
 const cursor = (on) => page.evaluate((o) => window.__v.cursor(o), on);
 const INPUT = 'input[aria-label="Message your jewellery consultant"]';
 
@@ -271,14 +278,24 @@ async function capture(name, scene) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const vt0 = await page.evaluate(() => window.__vt.now());
-  clip = { dir, n: 0, writes: [] };
+  clip = { dir, n: 0, writes: [], ff: null };
+  if (TUTORIAL) {
+    clip.ff = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", String(FPS), "-i", "-",
+      "-vf", "scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p",
+      "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+      join(WORK, "clips", `${name}.mp4`)], { stdio: ["pipe", "inherit", "inherit"] });
+  }
   const cues = {};
   const t0 = Date.now();
   console.log(`● ${name}`);
   await scene((label) => (cues[label] = clip.n / FPS));
-  const { n, writes } = clip;
+  const { n, writes, ff } = clip;
   clip = null;
   await Promise.all(writes);
+  if (ff) {
+    ff.stdin.end();
+    await new Promise((r) => ff.on("close", r));
+  }
   const voice = await page.evaluate((from) => window.__vt.voice(from), vt0);
   writeFileSync(join(dir, "voice.json"), JSON.stringify(voice));
   writeFileSync(join(dir, "clip.json"), JSON.stringify({ fps: FPS, frames: n, cues }));
@@ -339,6 +356,41 @@ const WIDE = {
     await hold(1);
   },
 };
+/** The bug from chapter 6, rebuilt for the camera: the reply that claimed a compare that never ran. Labelled on screen. */
+async function bug() {
+  await page.evaluate(() => {
+    const salon = window.__salon.getState();
+    salon.setCompare(null);
+    salon.present({ slug: "celestine-necklace", metal: "white" });
+    window.__showroom.getState().setChat((c) => [
+      ...c,
+      { id: "bug-q", role: "user", text: "Show me both together.", actions: [] },
+      { id: "bug-a", role: "assistant", text: "Here they are, side by side: the gold sunburst of the Aurora and the brilliant halo of the Célestine.", actions: [] },
+    ]);
+    const tag = document.createElement("div");
+    tag.textContent = "RECONSTRUCTION OF A REAL BUG";
+    tag.style.cssText = "position:fixed;left:24px;top:96px;z-index:2147483646;font:600 11px/1 system-ui;letter-spacing:.2em;color:#fff;background:#b3261e;padding:8px 12px;border-radius:4px";
+    document.body.appendChild(tag);
+  });
+  await hold(7);
+  await page.evaluate(() => document.querySelectorAll("div").forEach((d) => d.textContent === "RECONSTRUCTION OF A REAL BUG" && d.remove()));
+}
+
+const TUTOR = {
+  arrival,
+  necklace: () => turns([["I'm looking for a gold necklace for my wife.", "", ""]]),
+  pendant: () => turns([["Can you zoom into the pendant?", "", ""]]),
+  diamonds: () => turns([["Do you have something with diamonds?", "", ""]]),
+  bug,
+  compare: () => turns([["Show me both together.", "", ""]]),
+  rose: () => turns([["Change the Célestine to rose gold.", "", ""]]).then(hands),
+  bag: () => turns([["Add the Célestine to my bag.", "", ""]]),
+  checkout: async () => {
+    await ask("I'm ready to buy.", 2.2, true);
+    await hold(1.5);
+  },
+};
+
 const TALL = {
   arrival,
   discover: () =>
@@ -380,7 +432,7 @@ try {
   await page.waitForSelector('[data-testid="enter-salon"]:not([disabled])', { timeout: 120_000 });
   await sleep(2500); // shaders compiled, the gate settled, still on real time
   await page.evaluate(() => window.__vt.takeOver());
-  for (const [name, scene] of Object.entries(VERTICAL ? TALL : WIDE)) {
+  for (const [name, scene] of Object.entries(TUTORIAL ? TUTOR : VERTICAL ? TALL : WIDE)) {
     if (!(await capture(name, scene))) break;
   }
 } finally {
